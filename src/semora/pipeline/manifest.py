@@ -162,13 +162,15 @@ def _read_verified(root: Path, relative: str, expected_hash: str) -> bytes:
     return content
 
 
-def read_issue(input_root: str | Path, issue: BatchIssue) -> tuple[str, dict[str, Any]]:
+def read_issue(
+    input_root: str | Path, issue: BatchIssue, *, allow_empty_markdown: bool = False,
+) -> tuple[str, dict[str, Any]]:
     """Verify both exact byte hashes and decode the issue's text and metadata."""
     root = Path(input_root).resolve(strict=True)
     if not root.is_dir():
         raise ValueError(f"Input root is not a directory: {input_root}")
     markdown = _read_verified(root, issue.markdown_path, issue.markdown_sha256).decode("utf-8")
-    if not markdown.strip():
+    if not allow_empty_markdown and not markdown.strip():
         raise ValueError(f"Issue Markdown is empty: {issue.markdown_path}")
     metadata = json.loads(
         _read_verified(root, issue.metadata_path, issue.metadata_sha256).decode("utf-8-sig"),
