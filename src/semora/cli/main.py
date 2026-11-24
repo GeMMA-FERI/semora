@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from semora.corpus import DEFAULT_MODEL_ID, DEFAULT_TOKEN_COUNT, DEFAULT_TOKEN_OVERLAP, ingest_corpus
@@ -21,6 +22,7 @@ from semora.retrieval.engine import (
     DEFAULT_SOURCE_WRAP_CHARS,
     SearchEngine,
 )
+from semora.retrieval.index_registry import IndexRegistry
 from semora.retrieval.indexing import build_bm25_index, build_lemma_index, build_semantic_index
 from semora.retrieval.semantic_faiss import FaissBuildConfig
 from semora.retrieval.semantic_vectors import DEFAULT_DIMENSIONS, DEFAULT_SHARD_SIZE
@@ -30,12 +32,45 @@ from semora.text import download_classla_models
 
 def main() -> None:
     _configure_console_encoding()
-    args = _parser().parse_args()
-    root = Path(args.root).resolve()
-    corpus_dir = root / "corpus"
-    indexes_dir = root / "indexes"
-    database_path = indexes_dir / "semora.sqlite"
-    semantic_dir = indexes_dir / "semantic"
+    parser = _parser()
+    args = parser.parse_args()
+    registry = None
+    selected = None
+    read_commands = {"search", "read", "status", "stdio"}
+    try:
+        if args.index_config is not None:
+            registry = IndexRegistry.load(args.index_config)
+            selected = registry.resolve(args.index_name, write=args.command not in read_commands)
+            for option in ("database", "semantic_dir", "entity_dir", "output", "progress_file"):
+                value = getattr(args, option, None)
+                if value is not None:
+                    path = Path(value)
+                    if args.command in {"benchmark", "profile"} and not path.is_absolute():
+                        path = selected.root / path
+                    resolved = selected.confine(path)
+                    if option in {"database", "semantic_dir", "entity_dir"}:
+                        expected = {
+                            "database": selected.database_path,
+                            "semantic_dir": selected.semantic_dir,
+                            "entity_dir": selected.path("indexes/entities"),
+                        }[option]
+                        if resolved != expected:
+                            raise ValueError(f"--{option.replace('_', '-')} conflicts with the selected index.")
+        elif args.index_name is not None:
+            raise ValueError("--index-name requires --index-config.")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+    root = selected.root if selected else Path(args.root or ".").resolve()
+    corpus_dir = selected.path("corpus") if selected else root / "corpus"
+    database_path = selected.database_path if selected else root / "indexes" / "semora.sqlite"
+    semantic_dir = selected.semantic_dir if selected else root / "indexes" / "semantic"
+    identity = {"index_name": selected.name} if selected else {}
+
+    def open_reader(**options) -> SearchEngine:
+        if selected is not None:
+            return selected.open_reader(**options)
+        return SearchEngine(database_path, semantic_dir, **options)
 
     if args.command == "pipeline":
         from semora.pipeline.cli import run_pipeline_command
@@ -201,11 +236,7 @@ def main() -> None:
     if args.command == "search":
         command_started = time.perf_counter()
         engine_started = time.perf_counter()
-        engine = SearchEngine(
-            database_path,
-            semantic_dir,
-            semantic_device=args.semantic_device,
-        )
+        engine = open_reader(semantic_device=args.semantic_device)
         engine_initialization_seconds = time.perf_counter() - engine_started
         try:
             hits = engine.search(
@@ -235,24 +266,31 @@ def main() -> None:
                     json.dumps({"profile": engine.last_profile}, ensure_ascii=False, indent=2),
                     file=sys.stderr,
                 )
-            _print_json({"hits": [hit.as_dict() for hit in hits]})
+            _print_json({"hits": [{**hit.as_dict(), **identity} for hit in hits]})
         finally:
             engine.close()
         return
     if args.command == "stdio":
-        engine = SearchEngine(
-            database_path,
-            semantic_dir,
-            load_semantic=not args.no_semantic,
-            semantic_device=args.semantic_device,
-        )
-        try:
-            run_stdio(engine)
-        finally:
-            engine.close()
+        with ExitStack() as resources:
+            engine = open_reader(load_semantic=not args.no_semantic, semantic_device=args.semantic_device)
+            resources.callback(engine.close)
+            if registry is None or selected is None:
+                run_stdio(engine)
+            else:
+                readers = {selected.name: engine}
+
+                def select_reader(name: str | None) -> tuple[str, SearchEngine]:
+                    definition = registry.resolve(selected.name if name is None else name)
+                    if definition.name not in readers:
+                        reader = definition.open_reader(semantic_device=args.semantic_device)
+                        resources.callback(reader.close)
+                        readers[definition.name] = reader
+                    return definition.name, readers[definition.name]
+
+                run_stdio(engine, select_reader=select_reader)
         return
     if args.command in {"read", "status"}:
-        engine = SearchEngine(database_path, semantic_dir)
+        engine = open_reader()
         try:
             if args.command == "read":
                 source = engine.read_source(
@@ -265,9 +303,9 @@ def main() -> None:
                     wrap_chars=args.wrap_chars,
                     max_bytes=args.max_bytes,
                 )
-                _print_json({"source": source.as_dict()})
+                _print_json({"source": {**source.as_dict(), **identity}})
             else:
-                _print_json({"indexes": engine.index_status()})
+                _print_json({"indexes": engine.index_status(), **identity})
         finally:
             engine.close()
         return
@@ -276,11 +314,13 @@ def main() -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="semora", description="Index and search a newspaper corpus.")
-    parser.add_argument(
+    placement = parser.add_mutually_exclusive_group()
+    placement.add_argument(
         "--root",
-        default=".",
         help="Data root containing ./corpus and ./indexes (default: current directory).",
     )
+    placement.add_argument("--index-config", type=Path, help="JSON configuration of named index roots.")
+    parser.add_argument("--index-name", help="Select a configured index. Required for writes.")
     commands = parser.add_subparsers(dest="command", required=True)
 
     from semora.pipeline.cli import add_pipeline_parser

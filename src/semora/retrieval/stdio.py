@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Callable
 from typing import TextIO
 
 from semora.retrieval.engine import (
@@ -14,7 +15,13 @@ from semora.retrieval.engine import (
 )
 
 
-def run_stdio(engine: SearchEngine, input_stream: TextIO = sys.stdin, output_stream: TextIO = sys.stdout) -> None:
+def run_stdio(
+    engine: SearchEngine,
+    input_stream: TextIO = sys.stdin,
+    output_stream: TextIO = sys.stdout,
+    *,
+    select_reader: Callable[[str | None], tuple[str, SearchEngine]] | None = None,
+) -> None:
     for raw_line in input_stream:
         if not raw_line.strip():
             continue
@@ -26,19 +33,27 @@ def run_stdio(engine: SearchEngine, input_stream: TextIO = sys.stdin, output_str
             if operation == "shutdown":
                 _write(output_stream, {"id": request_id, "ok": True})
                 return
+            if "index_name" in request and select_reader is None:
+                raise ValueError("Named index selection requires an index configuration.")
+            reader = engine
+            identity = {}
+            if select_reader is not None:
+                name, reader = select_reader(request.get("index_name"))
+                identity = {"index_name": name}
             if operation == "health":
                 _write(
                     output_stream,
                     {
                         "id": request_id,
                         "ok": True,
-                        "semantic_loaded": engine.semantic_loaded,
-                        "indexes": engine.index_status(),
+                        "semantic_loaded": reader.semantic_loaded,
+                        "indexes": reader.index_status(),
+                        **identity,
                     },
                 )
                 continue
             if operation == "read":
-                source = engine.read_source(
+                source = reader.read_source(
                     str(request["document_id"]),
                     int(request["line_start"]) if "line_start" in request else None,
                     int(request["line_end"]) if "line_end" in request else None,
@@ -48,16 +63,18 @@ def run_stdio(engine: SearchEngine, input_stream: TextIO = sys.stdin, output_str
                     wrap_chars=int(request.get("wrap_chars", DEFAULT_SOURCE_WRAP_CHARS)),
                     max_bytes=int(request.get("max_bytes", DEFAULT_MAX_READ_BYTES)),
                 )
-                _write(output_stream, {"id": request_id, "source": source.as_dict()})
+                _write(output_stream, {"id": request_id, "source": {**source.as_dict(), **identity}})
                 continue
             if operation in ("search_entities", "search_entity_articles"):
-                arguments = {key: value for key, value in request.items() if key not in ("id", "op")}
-                result = getattr(engine, operation)(**arguments)
-                _write(output_stream, {"id": request_id, **result})
+                arguments = {
+                    key: value for key, value in request.items() if key not in ("id", "op", "index_name")
+                }
+                result = getattr(reader, operation)(**arguments)
+                _write(output_stream, {"id": request_id, **result, **identity})
                 continue
             if operation != "search":
                 raise ValueError(f"Unknown operation: {operation}")
-            hits = engine.search(
+            hits = reader.search(
                 request["mode"],
                 request["query"],
                 limit=int(request.get("limit", 10)),
@@ -74,7 +91,7 @@ def run_stdio(engine: SearchEngine, input_stream: TextIO = sys.stdin, output_str
                     request.get("max_snippet_chars", DEFAULT_MAX_SNIPPET_CHARS)
                 ),
             )
-            _write(output_stream, {"id": request_id, "hits": [hit.as_dict() for hit in hits]})
+            _write(output_stream, {"id": request_id, "hits": [{**hit.as_dict(), **identity} for hit in hits]})
         except Exception as exc:
             _write(
                 output_stream,

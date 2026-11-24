@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import subprocess
 import sys
 import types
 from collections.abc import Sequence
@@ -708,3 +709,52 @@ def test_semantic_cli_query_options() -> None:
     assert args.offset == 20
     assert args.semantic_device == "cpu"
     assert _parser().parse_args(["stdio", "--semantic-device", "cuda"]).semantic_device == "cuda"
+
+def test_named_index_commands_isolate_identical_document_ids(tmp_path: Path, monkeypatch) -> None:
+    roots = {
+        name: _build_corpus(tmp_path / name, monkeypatch)[0]
+        for name in ("main", "external-public", "regional-archive")
+    }
+    config = tmp_path / "indexes.json"
+    config.write_text(json.dumps({
+        "default_index": "main",
+        "indexes": {name: {"root": str(root)} for name, root in roots.items()},
+    }), encoding="utf-8")
+    main_db = roots["main"] / "indexes" / "semora.sqlite"
+    original_main = main_db.read_bytes()
+    cli = [sys.executable, "-m", "semora.cli.main", "--index-config", str(config)]
+
+    refused = subprocess.run([*cli, "index", "bm25"], capture_output=True, text=True)
+    assert refused.returncode == 2
+    assert "explicit index name" in refused.stderr
+    override = subprocess.run(
+        [*cli, "--index-name", "external-public", "pipeline", "status",
+         "--batch", "fixture", "--database", str(main_db)],
+        capture_output=True, text=True,
+    )
+    assert override.returncode == 2
+    assert "escapes its root" in override.stderr
+    subprocess.run([*cli, "--index-name", "external-public", "index", "bm25"], check=True, capture_output=True)
+    assert main_db.read_bytes() == original_main
+
+    requests = [
+        {"op": "health"},
+        {"op": "health", "index_name": "external-public"},
+        {"op": "read", "index_name": "regional-archive", "document_id": "0L8XYEOC", "line_start": 1, "line_end": 2},
+        {"op": "search", "index_name": "external-public", "mode": "bm25", "query": "Needle"},
+        {"op": "read", "index_name": "unknown", "document_id": "0L8XYEOC"},
+        {"op": "read", "document_id": "0L8XYEOC", "line_start": 1, "line_end": 2},
+    ]
+    result = subprocess.run(
+        [*cli, "stdio", "--no-semantic"], input="".join(json.dumps(r) + "\n" for r in requests),
+        text=True, encoding="utf-8", check=True, capture_output=True,
+    )
+    main, external, regional, hits, unknown, legacy = map(json.loads, result.stdout.splitlines())
+    assert main["index_name"] == "main"
+    assert not main["indexes"]["bm25"]["complete"]
+    assert external["indexes"]["bm25"]["complete"]
+    assert regional["source"]["index_name"] == "regional-archive"
+    assert hits["hits"][0]["index_name"] == "external-public"
+    assert {regional["source"]["document_id"], hits["hits"][0]["document_id"]} == {"0L8XYEOC"}
+    assert "Unknown index" in unknown["error"]["message"]
+    assert legacy["source"]["index_name"] == "main"

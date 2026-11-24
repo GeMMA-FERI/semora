@@ -71,7 +71,11 @@ class SearchEngine:
         self._curation_store: Any = None
         self._entity_search: Any = None
         if load_semantic:
-            self.load_semantic()
+            try:
+                self.load_semantic()
+            except BaseException:
+                self.close()
+                raise
 
     def close(self) -> None:
         if self._curation_store is not None:
