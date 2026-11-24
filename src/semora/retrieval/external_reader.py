@@ -132,9 +132,7 @@ class ExternalReader:
         batch = rows.fetchmany(1024)
         if not batch:
             return []
-        if self._encoder is None:
-            self._encoder = self.model.load()
-        vector = self.model.encode(self._encoder, [query], query=True)[0]
+        vector = self._encode_query(query)
         best: dict[int, tuple[float, int]] = {}
         while batch:
             ids = np.asarray([row["vector_id"] for row in batch], dtype=np.int64)
@@ -156,6 +154,15 @@ class ExternalReader:
             focus = sum(map(len, row["text"].splitlines(keepends=True)[:line_index]))
             hits.append(self._hit(row, score, focus, wrap_chars, snippet_chars))
         return hits
+
+    def verify_query_encoder(self) -> None:
+        """Check query encoding before advertising the candidate as ready."""
+        self._encode_query("readiness check")
+
+    def _encode_query(self, query: str):
+        if self._encoder is None:
+            self._encoder = self.model.load()
+        return self.model.encode(self._encoder, [query], query=True)[0]
 
     def catalogue(self, *, scope: Mapping[str, str]) -> list[dict]:
         rows = self._db.execute(
