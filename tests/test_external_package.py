@@ -178,6 +178,9 @@ def test_external_generation_scopes_before_top_k_and_reads(tmp_path, package):
         regex_hits = reader.search("regex", "citation", scope=scope, date_from="1980-02-29", date_to="1980-02-29")
         assert regex_hits[0]["position"] == "4.1"
         assert reader.catalogue(scope=scope)[0]["collection_id"] == COLLECTION
+        scans = reader.asset_inventory()
+        assert set(scans[COLLECTION]) == {"cover", "blank", "next"}
+        assert scans[COLLECTION]["next"]["path"] == "scans/IMG_next.jpeg"
         args = {
             "collection_id": COLLECTION, "collection_revision": scope[COLLECTION],
             "document_id": hits[0]["document_id"], "position": "4.1",

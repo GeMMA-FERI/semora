@@ -165,6 +165,20 @@ class ExternalReader:
         )
         return [dict(row) for row in rows]
 
+    def asset_inventory(self) -> dict[str, dict[str, dict[str, str]]]:
+        """Provide verified scan identities to the operator staging command."""
+        inventory: dict[str, dict[str, dict[str, str]]] = {collection: {} for collection in self.collections}
+        rows = self._db.execute(
+            """SELECT i.collection_id,p.scan_id,p.scan_path,p.scan_sha256
+               FROM issues i JOIN pages p USING(document_id) ORDER BY i.collection_id,p.scan_id"""
+        )
+        for row in rows:
+            scans = inventory[row["collection_id"]]
+            if row["scan_id"] in scans:
+                raise ValueError("External scan ID is ambiguous.")
+            scans[row["scan_id"]] = {"path": row["scan_path"], "sha256": row["scan_sha256"]}
+        return inventory
+
     def read_source(
         self, *, scope: Mapping[str, str], collection_id: str, collection_revision: str, document_id: str,
         position: str, before: int = 2, after: int = 8, max_bytes: int = 4096, wrap_chars: int = 240,
