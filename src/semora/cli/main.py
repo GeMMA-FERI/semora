@@ -41,6 +41,8 @@ def main() -> None:
         if args.index_config is not None:
             registry = IndexRegistry.load(args.index_config)
             selected = registry.resolve(args.index_name, write=args.command not in read_commands)
+            if args.command != "external-build" and selected.external_generations:
+                raise ValueError("This command requires a legacy corpus. External generations require an explicit ID.")
             for option in ("database", "semantic_dir", "entity_dir", "output", "progress_file"):
                 value = getattr(args, option, None)
                 if value is not None:
@@ -56,8 +58,8 @@ def main() -> None:
                         }[option]
                         if resolved != expected:
                             raise ValueError(f"--{option.replace('_', '-')} conflicts with the selected index.")
-        elif args.index_name is not None:
-            raise ValueError("--index-name requires --index-config.")
+        elif args.index_name is not None or args.command == "external-build":
+            raise ValueError("Named indexes require --index-config.")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -71,6 +73,19 @@ def main() -> None:
         if selected is not None:
             return selected.open_reader(**options)
         return SearchEngine(database_path, semantic_dir, **options)
+
+    if args.command == "external-build":
+        from semora.pipeline.external_build import build_external_generation
+        from semora.retrieval.external_artifacts import ExternalModel
+
+        assert selected is not None
+        try:
+            model = ExternalModel(args.model_id, args.model_revision, args.dimensions, args.device)
+            report = build_external_generation(selected, args.manifest, args.input_root, model)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        _print_json(report)
+        return
 
     if args.command == "pipeline":
         from semora.pipeline.cli import run_pipeline_command
@@ -326,6 +341,14 @@ def _parser() -> argparse.ArgumentParser:
     from semora.pipeline.cli import add_pipeline_parser
 
     add_pipeline_parser(commands)
+
+    external = commands.add_parser("external-build", help="Build an isolated external collection candidate.")
+    external.add_argument("--manifest", type=Path, required=True)
+    external.add_argument("--input-root", type=Path, required=True)
+    external.add_argument("--model-id", default=DEFAULT_MODEL_ID)
+    external.add_argument("--model-revision")
+    external.add_argument("--dimensions", type=int, default=DEFAULT_DIMENSIONS)
+    external.add_argument("--device", default="cpu")
 
     ingest = commands.add_parser("ingest", help="Build indexes/semora.sqlite from corpus Markdown and metadata.")
     ingest.add_argument(

@@ -123,3 +123,70 @@ def test_external_package_rejects_inconsistent_inputs(tmp_path, package, corrupt
     reference, = read_build_manifest(package(corrupt=corrupt))
     with pytest.raises(ValueError, match=message):
         ExternalPackage.read(tmp_path, reference)
+
+
+
+class FixtureEncoder:
+    def encode(self, texts, **_):
+        return [
+            [1, 0] if text == "query" or text.startswith("Draft") else
+            [0.8, 0.2] if text.startswith("Public") else [0, 1]
+            for text in texts
+        ]
+
+
+def test_external_generation_scopes_before_top_k_and_reads(tmp_path, package):
+    from contextlib import closing
+
+    pytest.importorskip("faiss")
+
+    from semora.pipeline.external_build import build_external_generation
+    from semora.retrieval.external_artifacts import ExternalModel
+    from semora.retrieval.external_reader import ExternalReader
+    from semora.retrieval.index_registry import IndexDefinition
+
+    hidden = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    first = package(prefix="Public")
+    second = package(collection_id=hidden, prefix="Draft")
+    manifest = json.loads(first.read_text())
+    manifest["collections"].extend(json.loads(second.read_text())["collections"])
+    _write(first, json.dumps(manifest))
+
+    main = IndexDefinition("main", tmp_path / "main")
+    main.database_path.parent.mkdir(parents=True)
+    main.database_path.write_bytes(b"existing main corpus")
+    fixture = IndexDefinition("my-independent-repository", tmp_path / "external", external_generations=True)
+    model = ExternalModel("fixture", None, 2)
+    encoder = FixtureEncoder()
+    with pytest.raises(ValueError, match="does not support external generations"):
+        build_external_generation(main, first, tmp_path, model, encoder=encoder)
+    report = build_external_generation(fixture, first, tmp_path, model, encoder=encoder)
+    assert main.database_path.read_bytes() == b"existing main corpus"
+    assert report["vectors"] == 4
+    scope = {COLLECTION: report["collections"][COLLECTION]}
+
+    with closing(ExternalReader(fixture, report["generation"], encoder=encoder)) as reader:
+        assert reader.search("semantic", "query", scope={}, limit=1) == []
+        all_hits = reader.search("semantic", "query", scope=reader.collections, limit=1)
+        assert all_hits[0]["external"]["collection_id"] == hidden
+        hits = reader.search("semantic", "query", scope=scope, limit=1, date_from="1980-02-29")
+        assert hits[0]["external"]["collection_id"] == COLLECTION
+        assert hits[0]["index_name"] == fixture.name
+        assert reader.search("bm25", "Draft", scope=scope) == []
+        assert reader.search("bm25", "before any", scope=scope)[0]["position"] == "1.1"
+        assert reader.search("bm25", "Public", scope=scope, date_from="1980-03-01") == []
+        regex_hits = reader.search("regex", "citation", scope=scope, date_from="1980-02-29", date_to="1980-02-29")
+        assert regex_hits[0]["position"] == "4.1"
+        assert reader.catalogue(scope=scope)[0]["collection_id"] == COLLECTION
+        args = {
+            "collection_id": COLLECTION, "collection_revision": scope[COLLECTION],
+            "document_id": hits[0]["document_id"], "position": "4.1",
+        }
+        source = reader.read_source(scope=scope, **args)
+        assert source["position_start"] == "3.1"
+        assert source["text"].startswith("3.1  # A second scan")
+        assert source["external"]["scan_id"] == "next"
+        with pytest.raises(KeyError, match="unavailable"):
+            reader.read_source(scope={}, **args)
+        with pytest.raises(ValueError, match="absent from this generation"):
+            reader.catalogue(scope={COLLECTION: "1" * 64})

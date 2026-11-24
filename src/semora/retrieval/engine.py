@@ -1085,6 +1085,7 @@ def _read_wrapped_source(
     after: int,
     wrap_chars: int,
     max_bytes: int,
+    line_offset: int = 0,
 ) -> SourceExcerpt:
     physical_line, section = _parse_source_position(position)
     if physical_line > len(lines):
@@ -1099,7 +1100,7 @@ def _read_wrapped_source(
     preceding = _adjacent_wrapped_sections(lines, physical_line, section, wrap_chars, count=before, direction=-1)
     following = _adjacent_wrapped_sections(lines, physical_line, section, wrap_chars, count=after, direction=1)
     selected = [anchor]
-    used_bytes = len(_format_wrapped_section(anchor).encode("utf-8"))
+    used_bytes = len(_format_wrapped_section(anchor, line_offset).encode("utf-8"))
     if used_bytes > max_bytes:
         raise ValueError("max_bytes is too small for one wrapped source line.")
     before_open = True
@@ -1114,7 +1115,7 @@ def _read_wrapped_source(
             if candidate_entry is None:
                 continue
             direction, candidate = candidate_entry
-            size = len(_format_wrapped_section(candidate).encode("utf-8"))
+            size = len(_format_wrapped_section(candidate, line_offset).encode("utf-8"))
             if used_bytes + size <= max_bytes:
                 selected.append(candidate)
                 used_bytes += size
@@ -1125,7 +1126,7 @@ def _read_wrapped_source(
                 else:
                     after_open = False
     selected.sort(key=lambda item: (item[0], item[1]))
-    text = "".join(_format_wrapped_section(item) for item in selected)
+    text = "".join(_format_wrapped_section(item, line_offset) for item in selected)
     first_line, first_section, _ = selected[0]
     last_line, last_section, _ = selected[-1]
     has_before = first_line > 1 or first_section > 1
@@ -1138,10 +1139,10 @@ def _read_wrapped_source(
         document_id=_document_id(urn, str(row["newspaper_id"])),
         urn=urn,
         relative_path=str(row["relative_path"] or ""),
-        line_start=first_line,
-        line_end=last_line,
-        position_start=f"{first_line}.{first_section}",
-        position_end=f"{last_line}.{last_section}",
+        line_start=first_line + line_offset,
+        line_end=last_line + line_offset,
+        position_start=f"{first_line + line_offset}.{first_section}",
+        position_end=f"{last_line + line_offset}.{last_section}",
         text=text,
         truncated=truncated,
         has_before=has_before,
@@ -1217,9 +1218,9 @@ def _adjacent_wrapped_sections(
     return result
 
 
-def _format_wrapped_section(section: tuple[int, int, str]) -> str:
+def _format_wrapped_section(section: tuple[int, int, str], line_offset: int = 0) -> str:
     line, index, text = section
-    return f"{line}.{index}  {text}\n"
+    return f"{line + line_offset}.{index}  {text}\n"
 
 
 def _query_focus_char(row: dict[str, Any], query: str) -> int:

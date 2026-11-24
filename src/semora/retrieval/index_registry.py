@@ -18,10 +18,13 @@ _INDEX_NAME = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 class IndexDefinition:
     name: str
     root: Path
+    external_generations: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > 64 or not _INDEX_NAME.fullmatch(self.name):
             raise ValueError(f"Invalid index name: {self.name!r}")
+        if type(self.external_generations) is not bool:
+            raise ValueError("external_generations must be a boolean.")
         object.__setattr__(self, "root", self.root.resolve())
 
     def path(self, relative_path: str) -> Path:
@@ -40,6 +43,13 @@ class IndexDefinition:
     @property
     def semantic_dir(self) -> Path:
         return self.path("indexes/semantic")
+
+    def external_generation_root(self) -> Path:
+        if not self.external_generations:
+            raise ValueError(f"Index {self.name!r} does not support external generations.")
+        if self.database_path.exists():
+            raise ValueError(f"Index {self.name!r} already contains a legacy corpus.")
+        return self.path("indexes/external-generations")
 
     def open_reader(self, **options) -> SearchEngine:
         return SearchEngine(
@@ -65,6 +75,8 @@ class IndexRegistry:
         self.default_index = default_index
         for index in self._indexes.values():
             self.validate_layout(index)
+            if index.external_generations:
+                index.external_generation_root()
 
     @classmethod
     def load(cls, path: Path) -> IndexRegistry:
@@ -77,11 +89,13 @@ class IndexRegistry:
         definitions = []
         for name, definition in config["indexes"].items():
             if (
-                not isinstance(definition, dict) or definition.keys() != {"root"}
-                or not isinstance(definition["root"], str) or not definition["root"].strip()
+                not isinstance(definition, dict) or not isinstance(definition.get("root"), str)
+                or not definition["root"].strip() or definition.keys() - {"root", "external_generations"}
             ):
                 raise ValueError(f"Expected a root path for index {name!r}.")
-            definitions.append(IndexDefinition(name, path.parent / definition["root"]))
+            definitions.append(IndexDefinition(
+                name, path.parent / definition["root"], definition.get("external_generations", False)
+            ))
         return cls(definitions, config["default_index"])
 
     def resolve(self, name: str | None = None, *, write: bool = False) -> IndexDefinition:
