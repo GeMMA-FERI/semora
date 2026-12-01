@@ -8,21 +8,10 @@ from collections.abc import Mapping
 from datetime import date
 from itertools import islice
 
-from semora.retrieval.engine import (
-    DEFAULT_MAX_READ_BYTES,
-    _parse_source_position,
-    _read_wrapped_source,
-    _source_position,
-)
-from semora.retrieval.external_artifacts import (
-    FORMAT,
-    MANIFEST,
-    VECTORS,
-    ExternalModel,
-    file_digest,
-    generation_path,
-    verified_db,
-)
+from semora.retrieval._collection_search import hit_text, lexical_matches, source_excerpt
+from semora.retrieval.collection_artifacts import generation_path, read_manifest, read_vector_index
+from semora.retrieval.engine import DEFAULT_MAX_READ_BYTES, _parse_source_position
+from semora.retrieval.external_artifacts import FORMAT, verified_db
 from semora.retrieval.index_registry import IndexDefinition
 
 _ELIGIBLE = """
@@ -43,25 +32,11 @@ class ExternalReader:
     """Own one independently verified external corpus and its semantic reader."""
 
     def __init__(self, index: IndexDefinition, generation: str, *, device: str = "cpu", encoder=None) -> None:
-        import faiss
-
         directory = generation_path(index.external_generation_root(), generation)
-        manifest = directory / MANIFEST
-        if manifest.resolve() != manifest:
-            raise ValueError("External generation manifest must be a regular file.")
-        report = json.loads(manifest.read_text(encoding="utf-8"))
+        report = read_manifest(directory)
         if report["format"] != FORMAT or report["generation"] != generation or report["index_name"] != index.name:
             raise ValueError("External generation identity mismatch.")
-        vectors = directory / VECTORS
-        if vectors.resolve() != vectors or file_digest(vectors) != report["index_sha256"]:
-            raise ValueError("External index checksum mismatch.")
-        self.model = ExternalModel(report["model_id"], report["model_revision"], report["dimensions"], device)
-        self._index = faiss.read_index(str(vectors))
-        if (
-            not isinstance(self._index, faiss.IndexFlatIP) or self._index.d != self.model.dimensions
-            or self._index.ntotal != report["vectors"]
-        ):
-            raise ValueError("External FAISS index differs from the generation.")
+        self.model, self._index = read_vector_index(directory, report, device)
         self.name = index.name
         self.generation = generation
         self.collections: Mapping[str, str] = dict(report["collections"])
@@ -105,21 +80,15 @@ class ExternalReader:
         raise ValueError(f"Unknown external search mode: {mode!r}")
 
     def _lexical(self, query, bindings, limit, offset, wrap_chars, snippet_chars) -> list[dict]:
-        terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query)))
-        if not terms:
-            return []
-        expression = " ".join(f'"{term}"' for term in terms)
-        rows = self._db.execute(
+        matches = lexical_matches(
+            self._db,
             _ELIGIBLE + """SELECT e.*,p.*,bm25(page_fts) AS score,
                 highlight(page_fts,0,char(1),char(2)) AS focused """
             + _SCOPE_PAGES + """ JOIN page_fts ON page_fts.rowid=p.page_id
                 WHERE page_fts MATCH ? ORDER BY score,p.page_id LIMIT ? OFFSET ?""",
-            (*bindings, expression, limit, offset),
+            bindings, query, limit, offset,
         )
-        return [
-            self._hit(row, -row["score"], row["focused"].find("\x01"), wrap_chars, snippet_chars)
-            for row in rows
-        ]
+        return [self._hit(row, score, focus, wrap_chars, snippet_chars) for row, score, focus in matches]
 
     def _semantic(self, query, bindings, limit, offset, wrap_chars, snippet_chars) -> list[dict]:
         import numpy as np
@@ -204,15 +173,15 @@ class ExternalReader:
         if row is None:
             raise KeyError("External source unavailable.")
         offset = row["line_start"] - 1
-        excerpt = _read_wrapped_source(
+        excerpt = source_excerpt(
             {
                 "urn": None, "source": row["title"], "title": row["title"],
                 "date": row["date_from"], "newspaper_id": document_id, "relative_path": row["relative_path"],
             },
-            row["text"].splitlines(keepends=True), f"{line - offset}.{section}",
-            before=before, after=after, wrap_chars=wrap_chars, max_bytes=max_bytes, line_offset=offset,
+            row["text"].splitlines(keepends=True), line, section, offset,
+            before=before, after=after, wrap_chars=wrap_chars, max_bytes=max_bytes,
         )
-        return {**excerpt.as_dict(), "index_name": self.name, "external": self._provenance(row)}
+        return {**excerpt, "index_name": self.name, "external": self._provenance(row)}
 
     def _bindings(
         self, scope: Mapping[str, str], start: str | None = None, end: str | None = None,
@@ -230,16 +199,12 @@ class ExternalReader:
         return json.dumps(dict(scope)), start, start, end, end, names, names
 
     def _hit(self, row, score, focus, wrap_chars, snippet_chars) -> dict:
-        text = row["text"]
-        focus = max(0, focus)
-        line, section = _parse_source_position(_source_position(text, focus, wrap_chars))
-        line += row["line_start"] - 1
-        start = max(0, focus - snippet_chars // 4)
+        position, snippet = hit_text(row["text"], row["line_start"], focus, wrap_chars, snippet_chars)
         return {
             "newspaper": row["title"], "date": row["date_from"], "document_id": row["document_id"],
             "urn": None, "relative_path": row["relative_path"], "score": score,
             "line_start": row["line_start"], "line_end": row["line_end"],
-            "position": f"{line}.{section}", "snippet": text[start:start + snippet_chars].strip(),
+            "position": position, "snippet": snippet,
             "index_name": self.name, "external": self._provenance(row),
         }
 
