@@ -23,7 +23,7 @@ the features you need.
 
 ## Getting started
 
-You'll need Python 3.10 or later. From a source checkout, install Semora with:
+You'll need Python 3.11 or later. From a source checkout, install Semora with:
 
 ```sh
 python -m pip install .

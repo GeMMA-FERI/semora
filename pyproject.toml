@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "semora"
 version = "0.1.0"
 description = "Reusable text processing, embedding, retrieval, and SQLite storage tools."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 keywords = ["embeddings", "semantic-search", "text-processing", "sqlite"]
 authors = [
     { name = "Mitko Nikov", email = "mitko.nikov@um.si" },
@@ -19,72 +19,71 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "tqdm>=4.66",
+    "regex>=2026.9.29",
+    "tqdm>=4.70.1",
 ]
 
 [project.optional-dependencies]
 classla = [
-    "classla",
+    "classla @ git+https://github.com/mitkonikov/classla.git@b2def18237f5bf27a4075aad70f89cdf5aac2a21",
+    "filelock>=4.3.3",
 ]
 classla-worker = [
-    "classla",
-    "fastapi>=0.110",
-    "uvicorn>=0.29",
+    "semora[classla]",
+    "fastapi>=0.165.2",
+    "uvicorn>=0.56.0",
 ]
 ner = [
-    "torch>=2.2",
-    "transformers>=5.17",
+    "filelock>=4.3.3",
+    "torch>=2.13",
+    "transformers>=5.27",
     "psutil",
 ]
 chunking = [
-    "langchain-text-splitters>=0.2",
-    "tqdm>=4.66",
-    "transformers>=4.41",
+    "filelock>=4.3.3",
+    "langchain-text-splitters>=1.2",
+    "transformers>=5.27",
 ]
 embeddings = [
-    "FlagEmbedding>=1.2",
-    "peft>=0.11",
-    "sentence-transformers>=3.0",
-    "torch>=2.2",
-    "tqdm>=4.66",
-    "transformers>=4.41",
+    "filelock>=4.3.3",
+    "FlagEmbedding>=1.4.2",
+    "peft>=0.22",
+    "sentence-transformers>=6.3",
+    "torch>=2.13",
+    "transformers>=5.27",
 ]
 openai-batch = [
-    "requests>=2.31",
-    "tiktoken>=0.7",
-    "torch>=2.2",
+    "filelock>=4.3.3",
+    "requests>=2.34.2",
+    "tiktoken>=0.14",
+    "torch>=2.13",
 ]
 projection = [
+    "filelock>=4.3.3",
     "numpy>=1.26",
     "scikit-learn>=1.4",
-    "torch>=2.2",
-    "tqdm>=4.66",
+    "torch>=2.13",
     "umap-learn>=0.5",
 ]
 retrieval = [
-    "faiss-cpu>=1.8",
+    "faiss-cpu>=1.16.1",
+    "filelock>=4.3.3",
     "numpy>=1.26",
     "scikit-learn>=1.4",
-    "sentence-transformers>=3.0",
-    "torch>=2.2",
-    "tqdm>=4.66",
+    "sentence-transformers>=6.3",
+    "torch>=2.13",
 ]
 server = [
-    "faiss-cpu>=1.8",
-    "fastapi>=0.110",
-    "numpy>=1.26",
-    "pydantic>=2.6",
-    "sentence-transformers>=3.0",
-    "torch>=2.2",
-    "transformers>=4.41",
-    "tqdm>=4.66",
-    "uvicorn>=0.29",
+    "semora[retrieval]",
+    "fastapi>=0.165.2",
+    "pydantic>=2.14.4",
+    "transformers>=5.27",
+    "uvicorn>=0.56.0",
 ]
 dev = [
     "build>=1.2",
@@ -115,14 +114,14 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 mypy_path = "src"
 files = ["src/semora"]
 ignore_missing_imports = true

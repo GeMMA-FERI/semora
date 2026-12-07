@@ -26,7 +26,7 @@ python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-Semora supports Python 3.10 through 3.12. Optional model and retrieval groups
+Semora requires Python 3.11 or later. Optional model and retrieval groups
 are intentionally absent from the base installation.
 
 Corpus ingestion requires the `chunking` extra. Slovene lemmatization requires
