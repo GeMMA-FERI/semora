@@ -104,3 +104,8 @@ semora-serve --help
 ```
 
 Each command requires the optional dependency group associated with its domain.
+
+`semora-serve` is a local development server. Its `/snippet` endpoint accepts
+inline text by default. To enable snippets from files, set `--snippet-root` to a
+dedicated, operator-managed corpus directory. A requested file must be present
+in the loaded index, and its resolved path must stay under that directory.

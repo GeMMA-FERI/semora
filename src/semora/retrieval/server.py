@@ -12,13 +12,14 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from pathlib import Path
 
 import faiss
 import torch
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from semora.embeddings.io import load_embeddings
 from semora.embeddings.registry import get_embedder
@@ -29,13 +30,16 @@ app = FastAPI(title="Embedding Query Server")
 # Globals populated at startup
 _INDEX = None
 _FILE_PATHS: list[str] = []
+_SNIPPET_ROOT: Path | None = None
+_SNIPPET_PATHS: frozenset[str] = frozenset()
 _EMBEDDER = None
 _DEVICE = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+_MAX_SNIPPET_BYTES = 1_048_576
 
 
 class QueryRequest(BaseModel):
-    query: str
-    topk: int | None = 10
+    query: str = Field(max_length=8192)
+    topk: int | None = Field(default=10, ge=1, le=100)
 
 
 class QueryResult(BaseModel):
@@ -49,9 +53,9 @@ class QueryResponse(BaseModel):
 
 
 class SnippetRequest(BaseModel):
-    path: str | None = None
-    content: str | None = None
-    sentences: int | None = 3
+    path: str | None = Field(default=None, max_length=4096)
+    content: str | None = Field(default=None, max_length=_MAX_SNIPPET_BYTES)
+    sentences: int | None = Field(default=3, ge=1, le=50)
 
 
 class SnippetResponse(BaseModel):
@@ -112,23 +116,27 @@ def build_index(emb_matrix: torch.Tensor):
 
 @app.post("/query", response_model=QueryResponse)
 async def query_endpoint(req: QueryRequest):
-    global _INDEX, _FILE_PATHS, _EMBEDDER
-    if _INDEX is None:
+    embedder = _EMBEDDER
+    if _INDEX is None or embedder is None:
         raise HTTPException(status_code=503, detail="Index not loaded")
     if not req.query or not req.query.strip():
         raise HTTPException(status_code=400, detail="Empty query")
 
     # embed query
     def _embed_fn(txt):
-        return _EMBEDDER.embed_query(txt).to(_DEVICE).float()
+        return embedder.embed_query(txt).to(_DEVICE).float()
 
     q_emb = get_query_vector(req.query, _embed_fn)
     faiss.normalize_L2(q_emb)
-    topk = int(req.topk or 10)
+    topk = min(req.topk or 10, len(_FILE_PATHS))
+    if not topk:
+        return QueryResponse(results=[])
     distances, indices = _INDEX.search(q_emb, topk)
 
     results = []
     for rank, (dist, idx) in enumerate(zip(distances[0], indices[0], strict=True), start=1):
+        if idx < 0:
+            break
         path = extract_chunk_path(_FILE_PATHS[int(idx)])
         results.append(QueryResult(rank=rank, path=path, score=float(dist)))
     return QueryResponse(results=results)
@@ -141,23 +149,24 @@ async def health():
 
 @app.post("/snippet", response_model=SnippetResponse)
 async def snippet(req: SnippetRequest):
-    """Return the first N sentences from a supplied article path or raw content.
-
-    POST body: { "path": "/abs/path/to/article.md", "sentences": 3 }
-    OR: { "content": "raw markdown or text", "sentences": 2 }
-    """
+    """Return sentences from supplied text or an indexed article under the configured root."""
     if not req.path and not req.content:
         raise HTTPException(status_code=400, detail="Provide either 'path' or 'content'")
 
-    text = ""
     if req.path:
-        if not os.path.exists(req.path):
-            raise HTTPException(status_code=404, detail=f"File not found: {req.path}")
+        if _SNIPPET_ROOT is None or req.path not in _SNIPPET_PATHS:
+            raise HTTPException(status_code=404, detail="Article not available")
         try:
-            with open(req.path, encoding="utf-8") as fh:
-                text = fh.read()
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Could not read file: {exc}") from exc
+            article = (_SNIPPET_ROOT / req.path).resolve(strict=True)
+            if not article.is_relative_to(_SNIPPET_ROOT) or not article.is_file():
+                raise HTTPException(status_code=404, detail="Article not available")
+            with article.open("rb") as stream:
+                body = stream.read(_MAX_SNIPPET_BYTES + 1)
+            if len(body) > _MAX_SNIPPET_BYTES:
+                raise HTTPException(status_code=413, detail="Article exceeds the snippet size limit")
+            text = body.decode("utf-8")
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(status_code=404, detail="Article not available") from None
     else:
         text = req.content or ""
 
@@ -168,10 +177,15 @@ async def snippet(req: SnippetRequest):
 
 
 def start_server(args):
-    global _INDEX, _FILE_PATHS, _EMBEDDER, _DEVICE
+    global _INDEX, _FILE_PATHS, _EMBEDDER, _SNIPPET_ROOT, _SNIPPET_PATHS
+
+    _SNIPPET_ROOT = args.snippet_root.resolve(strict=True) if args.snippet_root else None
+    if _SNIPPET_ROOT is not None and not _SNIPPET_ROOT.is_dir():
+        raise SystemExit("--snippet-root must be a directory")
 
     file_paths, emb_matrix = load_embeddings(args.embeddings)
     _FILE_PATHS = file_paths
+    _SNIPPET_PATHS = frozenset(map(extract_chunk_path, file_paths)) if _SNIPPET_ROOT is not None else frozenset()
     print(f"Loaded {len(file_paths)} embeddings, shape={emb_matrix.shape}")
 
     print("Building FAISS index...")
@@ -197,14 +211,13 @@ def start_server(args):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
     )
     print(f"Configured CORS for origins: {origins}")
 
     # Pass the ASGI app instance directly to uvicorn.run
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", limit_concurrency=32)
 
 
 def parse_args() -> argparse.Namespace:
@@ -219,6 +232,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-kind", type=str, choices=["causal", "sentence"], default=None)
     parser.add_argument("--host", type=str, default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--snippet-root", type=Path, help="Enable file snippets for indexed articles in a dedicated corpus directory."
+    )
     parser.add_argument(
         "--allow-origins",
         type=str,
