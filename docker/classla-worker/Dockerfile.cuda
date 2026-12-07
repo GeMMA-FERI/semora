@@ -1,10 +1,15 @@
-FROM python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d AS builder
+FROM python:3.11.18-slim-trixie@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS base
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/*
+
+FROM base AS builder
 
 WORKDIR /build
 
 # The archive URL names the immutable commit; Docker verifies its known SHA-256.
-ADD --checksum=sha256:129e04bf6e0042e20c52ab543c23c69327d80e55fce38ef1491c0a77356bd5d8 \
-    https://codeload.github.com/mitkonikov/classla/tar.gz/61d2981e36c35585ba4e828b9fda373fe6606599 \
+ADD --checksum=sha256:4b864aadf44a61e8f4c15120ec85581a896f04bed4a7fa31b3c14aca5978dcd5 \
+    https://codeload.github.com/mitkonikov/classla/tar.gz/b2def18237f5bf27a4075aad70f89cdf5aac2a21 \
     /tmp/classla.tar.gz
 RUN mkdir /build/classla && \
     tar -xzf /tmp/classla.tar.gz --strip-components=1 -C /build/classla && \
@@ -12,15 +17,14 @@ RUN mkdir /build/classla && \
 
 COPY pyproject.toml README.md MANIFEST.in ./semora/
 COPY src/ ./semora/src/
-COPY docker/classla-worker/requirements-cuda.lock ./requirements-cuda.lock
 
 RUN python -m pip install --no-cache-dir \
-      hatchling==1.27.0 packaging==25.0 pathspec==0.12.1 pluggy==1.6.0 \
-      setuptools==80.9.0 trove-classifiers==2025.5.9.12 wheel==0.45.1 && \
+      pip==26.3 hatchling==1.33.0 packaging==26.4 pathspec==1.1.1 pluggy==1.7.0 \
+      setuptools==84.2.1 tomlkit==0.15.3 trove-classifiers==2026.9.21.13 wheel==0.48.0 && \
     python -m pip wheel --no-deps --no-build-isolation --wheel-dir /wheels ./semora && \
     python -m pip wheel --no-deps --no-build-isolation --wheel-dir /wheels ./classla
 
-FROM python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d AS runtime
+FROM base AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -30,7 +34,7 @@ RUN test "$(uname -m)" = x86_64
 COPY docker/classla-worker/requirements-cuda.lock /tmp/requirements-cuda.lock
 RUN python -m pip install --no-cache-dir --require-hashes \
       --index-url https://pypi.org/simple \
-      --extra-index-url https://download.pytorch.org/whl/cu124 \
+      --extra-index-url https://download.pytorch.org/whl/cu126 \
       -r /tmp/requirements-cuda.lock && \
     groupadd --system --gid 10001 worker && \
     useradd --system --uid 10001 --gid worker --home-dir /app --shell /usr/sbin/nologin worker && \

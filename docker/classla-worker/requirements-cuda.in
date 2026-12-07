@@ -1,13 +1,17 @@
 --index-url https://pypi.org/simple
---extra-index-url https://download.pytorch.org/whl/cu124
+--extra-index-url https://download.pytorch.org/whl/cu126
 
-# Match the qualified 2.6 CPU image; CUDA-specific dependencies differ.
-torch==2.6.0+cu124
-numpy==2.2.6
-fastapi==0.141.1
-uvicorn==0.52.4
+# CUDA worker runtime; Semora and CLASSLA are built as wheels separately.
+torch==2.14.1+cu126
+numpy==2.4.6
+fastapi==0.165.2
+uvicorn==0.56.0
+filelock==4.3.3
 obeliks==1.1.7
 reldi-tokeniser==1.0.3
-protobuf==4.21.2
-requests==2.32.4
-tqdm==4.67.1
+protobuf==5.29.6
+regex==2026.12.6
+requests==2.34.2
+tqdm==4.70.1
+pip==26.3
+wheel==0.48.0

@@ -9,11 +9,10 @@ Ordinary local processing is unchanged and does not import this service.
 
 ## Run without Docker
 
-Install Semora's `classla-worker` extra and the tested CLASSLA optimization fork
-at commit `61d2981e36c35585ba4e828b9fda373fe6606599`. The extra isolates API/model
-dependencies from the base package and does not install retrieval/FAISS models.
-An ordinary PyPI CLASSLA installation is not evidence that this fork is installed.
-Keep your chosen environment's resolved dependencies for reproducibility.
+From a Semora checkout, run `python -m pip install ".[classla-worker]"`.
+This installs the CLASSLA optimization fork revision pinned in
+`pyproject.toml` with the worker's API dependencies. Keep your environment's
+resolved dependencies for reproducibility.
 
 Prepare CLASSLA Slovene tokenize/NER resources separately, including
 `resources.json`; serving does not download or update models. Create a private

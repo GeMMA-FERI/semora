@@ -23,16 +23,15 @@ Build the separate CUDA variant from the Semora checkout:
 docker build --platform linux/amd64 -f docker/classla-worker/Dockerfile.cuda -t semora-classla-worker:dev-cuda .
 ```
 
-The recipe uses the same immutable Python base and CLASSLA fork archive as the
-original qualified CPU worker. Its separate hash-locked requirements select
-PyTorch 2.6.0+cu124 and CUDA 12.4 runtime libraries, retaining the common package
-versions from that qualified CPU image. The current CPU recipe/lock can evolve
-independently. A GPU does not require installing a CUDA toolkit into the Windows
-host; the image supplies its userspace libraries and Docker supplies driver access.
+The CPU and CUDA images use the same immutable Python base and CLASSLA fork
+archive. The CUDA image's hash-locked requirements select PyTorch 2.14.1+cu126
+and CUDA 12.6 userspace libraries. Confirm that the host NVIDIA driver supports
+this runtime, then qualify the new image against the model and corpus before
+replacing a production worker. Docker supplies driver access to the container.
 
 Source references: [Docker Desktop GPU support](https://docs.docker.com/desktop/features/gpu/),
 [Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/),
-[official PyTorch 2.6 installation variants](https://docs.pytorch.org/get-started/previous-versions/).
+[official PyTorch installation variants](https://docs.pytorch.org/get-started/previous-versions/).
 
 ## Standalone deployment
 
