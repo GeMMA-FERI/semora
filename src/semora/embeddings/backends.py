@@ -116,9 +116,12 @@ class NvidiaLlamaEmbedder(SentenceEmbedder):
         self.model = SentenceTransformer(  # type: ignore[call-arg]
             self.model_id,
             trust_remote_code=True,
+            # This model needs custom Transformers code. Pin code and weights together.
+            revision="b565a1ea0ffa50fb489d6954a9e74b0a7d463326",
             model_kwargs={
                 "attn_implementation": attn_implementation,
                 "torch_dtype": "float16",
+                "use_safetensors": True,
             },
             tokenizer_kwargs={"padding_side": "left"},
         )
@@ -236,5 +239,3 @@ class FlagEmbedder(BaseEmbedder):
         Subclasses may override this method to implement efficient batched
         embedding."""
         return torch.from_numpy(self.model.encode(texts)["dense_vecs"])
-
-

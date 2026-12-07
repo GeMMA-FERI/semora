@@ -18,7 +18,7 @@ def load_embeddings(path: str) -> tuple[list[str], torch.Tensor]:
     paths: list[str] = []
     embeddings: list[torch.Tensor] = []
     for file_path in tqdm(files, desc="Loading embeddings"):
-        data = torch.load(file_path, map_location="cpu")
+        data = torch.load(file_path, map_location="cpu", weights_only=True)
         for source_path, embedding in data.items():
             paths.append(source_path)
             embeddings.append(embedding.detach().float())
