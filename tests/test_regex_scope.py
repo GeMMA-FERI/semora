@@ -9,6 +9,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 
 from semora.retrieval.engine import SearchEngine
+from semora.retrieval.regex_search import regex_search_budget
 
 LEGACY_SQL = """
 SELECT articles.*, articles.title AS article_title,
@@ -137,6 +138,8 @@ def legacy(engine, pattern, limit, *, ignore_case=False, newspaper=None, date_fr
 def test_filtered_regex_preserves_complete_hit_contract(engine, filters, pattern, ignore_case, limit):
     options = {"ignore_case": ignore_case, "limit": limit, "context_lines": 1, **filters}
     actual = [hit.as_dict() for hit in engine.search("regex", pattern, **options)]
+    with regex_search_budget(5):
+        bounded = [hit.as_dict() for hit in engine.search("regex", pattern, **options)]
     current = engine._search_regex
     engine._search_regex = MethodType(legacy, engine)
     try:
@@ -144,6 +147,7 @@ def test_filtered_regex_preserves_complete_hit_contract(engine, filters, pattern
     finally:
         engine._search_regex = current
     assert actual == expected
+    assert bounded == expected
 
 
 def test_scoped_regex_skips_archive_history_and_materializes_only_hits(engine):

@@ -11,6 +11,7 @@ from typing import Any
 
 from semora.retrieval.models import SearchHit, SourceExcerpt
 from semora.retrieval.publication import read_publication
+from semora.retrieval.regex_search import regex_match_start, regex_query_budget
 from semora.retrieval.scope import SearchScope, resolve_scope
 from semora.storage import Database
 
@@ -454,14 +455,15 @@ class SearchEngine:
                 offset,
             )
         elif mode == "regex":
-            matches = self._search_regex(
-                query,
-                limit,
-                ignore_case=ignore_case,
-                newspaper=newspaper,
-                date_from=date_from,
-                date_to=date_to,
-            )
+            with regex_query_budget(self.database.conn):
+                matches = self._search_regex(
+                    query,
+                    limit,
+                    ignore_case=ignore_case,
+                    newspaper=newspaper,
+                    date_from=date_from,
+                    date_to=date_to,
+                )
         elif mode == "semantic":
             matches = self._search_semantic(
                 query, limit, newspapers if newspapers is not None else newspaper, date_from, date_to, offset
@@ -764,7 +766,7 @@ class SearchEngine:
         from collections.abc import Iterator
 
 
-        expression = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+        match_start = regex_match_start(pattern, ignore_case=ignore_case)
         connection = self.database.conn
         scope = resolve_scope(connection, newspaper, date_from, date_to)
         if self._active_profile is not None:
@@ -825,12 +827,12 @@ class SearchEngine:
             for article in rows:
                 if self._active_profile is not None:
                     self._active_profile["regex_articles_examined"] += 1
-                match = expression.search(str(article["content"]))
-                if match is None:
+                focus = match_start(str(article["content"]))
+                if focus is None:
                     continue
                 content_start = int(article["char_end"]) - len(str(article["content"]))
                 selected.append(
-                    {"article_id": article["article_id"], "_focus_char": content_start + match.start()}
+                    {"article_id": article["article_id"], "_focus_char": content_start + focus}
                 )
                 if len(selected) >= limit:
                     break

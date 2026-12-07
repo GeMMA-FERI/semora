@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from datetime import date
 from itertools import islice
@@ -13,6 +12,7 @@ from semora.retrieval.collection_artifacts import generation_path, read_manifest
 from semora.retrieval.engine import DEFAULT_MAX_READ_BYTES, _parse_source_position
 from semora.retrieval.external_artifacts import FORMAT, verified_db
 from semora.retrieval.index_registry import IndexDefinition
+from semora.retrieval.regex_search import regex_match_start, regex_query_budget
 
 _ELIGIBLE = """
 WITH eligible AS MATERIALIZED (
@@ -69,14 +69,26 @@ class ExternalReader:
                 or (date.fromisoformat(date_to) - date.fromisoformat(date_from)).days > 366
             ):
                 raise ValueError("External regex needs a date range of at most 366 days.")
-            pattern = re.compile(query, re.IGNORECASE if ignore_case else 0)
-            rows = self._db.execute(
-                _ELIGIBLE + "SELECT e.*,p.* " + _SCOPE_PAGES
-                + " WHERE p.line_start IS NOT NULL ORDER BY e.date_from,e.document_id,p.sequence", bindings,
-            )
-            matches = ((row, pattern.search(row["text"])) for row in rows)
-            selected = islice(((row, match) for row, match in matches if match is not None), offset, offset + limit)
-            return [self._hit(row, 1.0, match.start(), wrap_chars, snippet_chars) for row, match in selected]
+            with regex_query_budget(self._db):
+                match_start = regex_match_start(query, ignore_case=ignore_case)
+                rows = self._db.execute(
+                    _ELIGIBLE + "SELECT e.*,p.* " + _SCOPE_PAGES
+                    + " WHERE p.line_start IS NOT NULL ORDER BY e.date_from,e.document_id,p.sequence",
+                    bindings,
+                )
+                try:
+                    matches = ((row, match_start(row["text"])) for row in rows)
+                    selected = islice(
+                        ((row, focus) for row, focus in matches if focus is not None),
+                        offset,
+                        offset + limit,
+                    )
+                    return [
+                        self._hit(row, 1.0, focus, wrap_chars, snippet_chars)
+                        for row, focus in selected
+                    ]
+                finally:
+                    rows.close()
         raise ValueError(f"Unknown external search mode: {mode!r}")
 
     def _lexical(self, query, bindings, limit, offset, wrap_chars, snippet_chars) -> list[dict]:
